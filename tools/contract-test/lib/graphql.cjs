@@ -35,34 +35,48 @@ function operationFiles(directory) {
   return files.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-function inputValue(type, depth = 0) {
-  if (depth > 8) throw new Error(`Recursive required GraphQL input: ${type}`);
-  if (isNonNullType(type)) return inputValue(type.ofType, depth);
-  if (isListType(type)) return [inputValue(type.ofType, depth + 1)];
+function inputValue(type, numericDecimal, depth = 0, ancestors = new Set()) {
+  if (depth > 8) return undefined;
+  if (isNonNullType(type)) return inputValue(type.ofType, numericDecimal, depth, ancestors);
+  if (isListType(type)) {
+    const item = inputValue(type.ofType, numericDecimal, depth + 1, ancestors);
+    return item === undefined ? undefined : [item];
+  }
   if (isEnumType(type)) return type.getValues()[0].value;
-  if (isInputObjectType(type))
+  if (isInputObjectType(type)) {
+    if (ancestors.has(type)) return undefined;
+    const nestedAncestors = new Set(ancestors).add(type);
     return Object.fromEntries(
-      Object.values(type.getFields())
-        .filter((field) => isNonNullType(field.type) && field.defaultValue === undefined)
-        .map((field) => [field.name, inputValue(field.type, depth + 1)])
+      Object.values(type.getFields()).flatMap((field) => {
+        const value = inputValue(field.type, numericDecimal, depth + 1, nestedAncestors);
+        if (value === undefined) {
+          if (isNonNullType(field.type)) {
+            throw new Error(`Recursive required GraphQL input: ${String(field.type)}`);
+          }
+          return [];
+        }
+        return [[field.name, value]];
+      })
     );
+  }
   if (type.name === 'Boolean') return true;
   if (type.name === 'Int' || type.name === 'Float') return 1;
-  return scalarValue(type.name);
+  return scalarValue(type.name, numericDecimal);
 }
 
-function scalarValue(name) {
+// SDKs that model Decimal as a number (.NET) need numeric fixtures; others send strings.
+function scalarValue(name, numericDecimal = false) {
   if (name === 'DateTime') return '2026-01-02T03:04:05+00:00';
   if (name === 'Time') return '12:34:56';
   if (name === 'Duration') return 'PT1S';
-  if (name === 'Decimal') return '1';
+  if (name === 'Decimal') return numericDecimal ? 1 : '1';
   if (name === 'Long') return 1;
   if (name === 'Percentage') return '1';
   if (name === 'HttpOrHttpsUrl' || name === 'HttpsUrl') return 'https://example.com';
   return 'contract-value';
 }
 
-function makeMocks(schema) {
+function makeMocks(schema, numericDecimal) {
   const mocks = {
     String: () => 'contract-value',
     ID: () => 'contract-id',
@@ -74,14 +88,14 @@ function makeMocks(schema) {
     if (type.name.startsWith('__')) continue;
     if (isEnumType(type)) mocks[type.name] = () => type.getValues()[0].value;
     if (isScalarType(type) && !Object.hasOwn(mocks, type.name))
-      mocks[type.name] = () => scalarValue(type.name);
+      mocks[type.name] = () => scalarValue(type.name, numericDecimal);
   }
   return mocks;
 }
 
-async function makeGraphqlCases(directory, schemaFile) {
+async function makeGraphqlCases(directory, schemaFile, { numericDecimal = false } = {}) {
   const schema = buildSchema(fs.readFileSync(schemaFile, 'utf8'));
-  const mockSchema = addMocksToSchema({ schema, mocks: makeMocks(schema) });
+  const mockSchema = addMocksToSchema({ schema, mocks: makeMocks(schema, numericDecimal) });
   const cases = [];
   for (const file of operationFiles(directory)) {
     const document = parse(fs.readFileSync(file, 'utf8'));
@@ -104,12 +118,10 @@ async function makeGraphqlCases(directory, schemaFile) {
         throw new Error(`Expected one root field for typed GraphQL operation: ${name}`);
       }
       const variables = Object.fromEntries(
-        (operation.variableDefinitions || [])
-          .filter((definition) => definition.type.kind === Kind.NON_NULL_TYPE)
-          .map((definition) => [
-            definition.variable.name.value,
-            inputValue(typeFromAST(schema, definition.type))
-          ])
+        (operation.variableDefinitions || []).map((definition) => [
+          definition.variable.name.value,
+          inputValue(typeFromAST(schema, definition.type), numericDecimal)
+        ])
       );
       const query = print(separated[name]);
       const withTypenames = print(
@@ -155,6 +167,7 @@ async function makeGraphqlCases(directory, schemaFile) {
         cases.push({
           id: `graphql:${name}:${invocation}`,
           operationId: name,
+          documentStem: path.basename(file, '.graphql'),
           invocation,
           variableNames: (operation.variableDefinitions || []).map(
             (definition) => definition.variable.name.value

@@ -147,15 +147,23 @@
           }
         ],
         "requestBody": {
-          "description": "The form data content disposition of the image file",
+          "required": true,
           "content": {
             "multipart/form-data": {
               "schema": {
-                "$ref": "#/components/schemas/FormDataContentDisposition"
+                "type": "object",
+                "properties": {
+                  "image": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "required": [
+                  "image"
+                ]
               }
             }
-          },
-          "required": true
+          }
         }
       }
     },
@@ -879,7 +887,8 @@
           "content": {
             "application/octet-stream": {
               "schema": {
-                "$ref": "#/components/schemas/InputStream"
+                "type": "string",
+                "format": "binary"
               }
             }
           },
@@ -1320,7 +1329,26 @@
               "https://api.ebay.com/oauth/api_scope/sell.inventory"
             ]
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              }
+            }
+          }
+        }
       }
     },
     "/post_order/document/{document_id}": {
@@ -1765,7 +1793,26 @@
               "https://api.ebay.com/oauth/api_scope/commerce.post_order.document"
             ]
           }
-        ]
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string",
+                    "format": "binary"
+                  }
+                },
+                "required": [
+                  "file"
+                ]
+              }
+            }
+          }
+        }
       }
     }
   },

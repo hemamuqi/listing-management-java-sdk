@@ -18,6 +18,10 @@ inputs:
   adapter-command:
     description: Command that reads CONTRACT_CASES and writes CONTRACT_RESULTS
     required: true
+  graphql-numeric-decimal:
+    description: Generate GraphQL Decimal fixtures as numbers instead of strings
+    required: false
+    default: 'false'
   include-errors:
     description: Also exercise one declared 4xx response per operation
     required: false
@@ -39,6 +43,7 @@ runs:
         CONTRACT_SPEC_DIRECTORY: ${{ inputs.spec-directory }}
         CONTRACT_GRAPHQL_OPERATIONS: ${{ inputs.graphql-operations }}
         CONTRACT_GRAPHQL_SCHEMA: ${{ inputs.graphql-schema }}
+        CONTRACT_GRAPHQL_NUMERIC_DECIMAL: ${{ inputs.graphql-numeric-decimal }}
         CONTRACT_ADAPTER: ${{ inputs.adapter-command }}
         CONTRACT_INCLUDE_ERRORS: ${{ inputs.include-errors }}
         CONTRACT_SKIP_BODYLESS_CONTENT_LANGUAGE: ${{ inputs.skip-bodyless-content-language }}
@@ -77,6 +82,9 @@ runs:
           fi
           if [[ -f "$CONTRACT_GRAPHQL_SCHEMA" ]]; then
             spec_args+=(--graphql-operations "$CONTRACT_GRAPHQL_OPERATIONS" --graphql-schema "$CONTRACT_GRAPHQL_SCHEMA")
+            if [[ "$CONTRACT_GRAPHQL_NUMERIC_DECIMAL" == 'true' ]]; then
+              spec_args+=(--graphql-numeric-decimal)
+            fi
           elif [[ -e "$CONTRACT_GRAPHQL_SCHEMA" ]]; then
             echo "GraphQL schema is not a file: $CONTRACT_GRAPHQL_SCHEMA" >&2
             exit 1

@@ -11,6 +11,7 @@ import com.microsoft.kiota.serialization.JsonParseNode;
 import com.microsoft.kiota.serialization.JsonSerializationWriter;
 import com.microsoft.kiota.serialization.Parsable;
 import com.microsoft.kiota.serialization.ValuedEnum;
+import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
@@ -196,12 +197,20 @@ public final class ContractAdapter {
     }
 
     private static JsonNode graphqlOutput(Object value, JsonNode expected) throws Exception {
+        return graphqlOutput(value, expected, null);
+    }
+
+    private static JsonNode graphqlOutput(Object value, JsonNode expected, Object fragmentValue) throws Exception {
         if (value == null) return JSON.nullNode();
         if (expected.isNull()) return JSON.valueToTree(value);
         if (expected.isArray()) {
             ArrayNode items = JSON.createArrayNode();
             int index = 0;
-            for (Object item : (List<?>) value) items.add(graphqlOutput(item, expected.get(index++)));
+            List<?> fragmentItems = fragmentValue instanceof List<?> list ? list : null;
+            for (Object item : (List<?>) value) {
+                Object fragmentItem = fragmentItems == null ? null : fragmentItems.get(index);
+                items.add(graphqlOutput(item, expected.get(index++), fragmentItem));
+            }
             return items;
         }
         if (!expected.isObject()) return JSON.valueToTree(value);
@@ -213,6 +222,14 @@ public final class ContractAdapter {
             try {
                 getter = value.getClass().getMethod("get" + Character.toUpperCase(name.charAt(0)) + name.substring(1));
             } catch (NoSuchMethodException missing) {
+                if (fragmentValue != null) {
+                    Method fragmentGetter = findGetter(fragmentValue.getClass(), "get"
+                        + Character.toUpperCase(name.charAt(0)) + name.substring(1));
+                    if (fragmentGetter != null) {
+                        result.set(name, graphqlOutput(fragmentGetter.invoke(fragmentValue), field.getValue()));
+                        continue;
+                    }
+                }
                 String typename = expected.path("__typename").asText();
                 Method fragment;
                 if (!typename.isEmpty()) {
@@ -230,9 +247,31 @@ public final class ContractAdapter {
                 result.set(name, graphqlOutput(selectedGetter.invoke(selected), field.getValue()));
                 continue;
             }
-            result.set(name, graphqlOutput(getter.invoke(value), field.getValue()));
+            Object nestedFragment = null;
+            if (field.getValue().isContainerNode()) {
+                String typename = expected.path("__typename").asText();
+                if (!typename.isEmpty()) {
+                    Method fragmentGetter = findGetter(value.getClass(), "getOn" + typename);
+                    if (fragmentGetter != null) {
+                        Object selected = fragmentGetter.invoke(value);
+                        if (selected != null) {
+                            Method nestedGetter = findGetter(selected.getClass(), getter.getName());
+                            if (nestedGetter != null) nestedFragment = nestedGetter.invoke(selected);
+                        }
+                    }
+                }
+            }
+            result.set(name, graphqlOutput(getter.invoke(value), field.getValue(), nestedFragment));
         }
         return result;
+    }
+
+    private static Method findGetter(Class<?> type, String name) {
+        try {
+            return type.getMethod(name);
+        } catch (NoSuchMethodException absent) {
+            return null;
+        }
     }
 
     private static Method findFragment(Object value, String field) throws NoSuchMethodException {
@@ -336,12 +375,13 @@ public final class ContractAdapter {
                     values.add(null);
                     continue;
                 }
-                if (type == byte[].class) {
+                if (type == byte[].class || type == InputStream.class) {
                     JsonNode encoded = testCase.get("body").get("dataBase64");
                     if (encoded == null || !encoded.isTextual()) {
                         throw new IllegalArgumentException("Binary request body requires dataBase64: " + method);
                     }
-                    values.add(Base64.getDecoder().decode(encoded.asText()));
+                    byte[] bytes = Base64.getDecoder().decode(encoded.asText());
+                    values.add(type == InputStream.class ? new ByteArrayInputStream(bytes) : bytes);
                     continue;
                 }
                 Method factory = type.getMethod("createFromDiscriminatorValue", com.microsoft.kiota.serialization.ParseNode.class);

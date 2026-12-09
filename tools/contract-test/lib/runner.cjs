@@ -138,7 +138,18 @@ function makeBody(spec, requestContent, binaryPart, binaryOctet) {
         : null;
 }
 
-function makeResponses(spec, operation, id, base, route, method, parameters, body, includeErrors) {
+function makeResponses(
+  spec,
+  operation,
+  id,
+  base,
+  route,
+  method,
+  parameters,
+  body,
+  requestMediaType,
+  includeErrors
+) {
   const cases = [];
   const successes = Object.entries(operation.responses)
     .filter(([code]) => /^2\d\d$/.test(code))
@@ -165,6 +176,7 @@ function makeResponses(spec, operation, id, base, route, method, parameters, bod
     parameters,
     body,
     hasRequestBody: operation.requestBody != null,
+    requestMediaType,
     status,
     response,
     responseUnspecified: status !== 204 && !responseSchema,
@@ -185,6 +197,7 @@ function makeResponses(spec, operation, id, base, route, method, parameters, bod
         parameters,
         body,
         hasRequestBody: operation.requestBody != null,
+        requestMediaType,
         status: Number(errorCode),
         response: errorSchema ? sample(spec, errorSchema, 'response') : null,
         responseUnspecified: false,
@@ -223,29 +236,62 @@ function makeCases(specFile, includeErrors = false, skipBodylessContentLanguage 
         skipBodylessContentLanguage
       );
       const body = makeBody(spec, requestContent, binaryPart, binaryOctet);
+      const requestMediaType = requestContent['application/json']?.schema
+        ? 'application/json'
+        : binaryPart
+          ? 'multipart/form-data'
+          : binaryOctet
+            ? 'application/octet-stream'
+            : null;
       cases.push(
-        ...makeResponses(spec, operation, id, base, route, method, parameters, body, includeErrors)
+        ...makeResponses(
+          spec,
+          operation,
+          id,
+          base,
+          route,
+          method,
+          parameters,
+          body,
+          requestMediaType,
+          includeErrors
+        )
       );
     }
   }
   return cases;
 }
 
-function assertSubset(expected, actual, label) {
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function assertSubset(expected, actual, label, compareDateTimes = false) {
   if (Array.isArray(expected)) {
     if (!Array.isArray(actual) || expected.length !== actual.length) {
       throw new Error(`${label}: array mismatch: ${JSON.stringify(actual)}`);
     }
-    expected.forEach((value, index) => assertSubset(value, actual[index], `${label}[${index}]`));
+    expected.forEach((value, index) =>
+      assertSubset(value, actual[index], `${label}[${index}]`, compareDateTimes)
+    );
   } else if (expected !== null && typeof expected === 'object') {
     if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) {
       throw new Error(`${label}: expected object, got ${JSON.stringify(actual)}`);
     }
     for (const [key, value] of Object.entries(expected)) {
       if (!Object.hasOwn(actual, key)) throw new Error(`${label}: missing ${key}`);
-      assertSubset(value, actual[key], `${label}.${key}`);
+      assertSubset(value, actual[key], `${label}.${key}`, compareDateTimes);
     }
-  } else if (!isDeepStrictEqual(expected, actual)) {
+  } else if (
+    !isDeepStrictEqual(expected, actual) &&
+    !(
+      compareDateTimes &&
+      typeof expected === 'string' &&
+      typeof actual === 'string' &&
+      ISO_DATE_TIME.test(expected) &&
+      ISO_DATE_TIME.test(actual) &&
+      Number.isFinite(Date.parse(expected)) &&
+      Date.parse(expected) === Date.parse(actual)
+    )
+  ) {
     throw new Error(
       `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`
     );
@@ -305,7 +351,7 @@ function verifyGraphqlRequest(testCase, request) {
   ) {
     throw new Error('GraphQL query mismatch');
   }
-  assertSubset(testCase.body.variables, request.body.variables || {}, 'GraphQL variables');
+  assertSubset(testCase.body.variables, request.body.variables || {}, 'GraphQL variables', true);
 }
 
 function verifyParameters(parameters, parsed, request) {
@@ -402,7 +448,7 @@ function caseLog(testCase, request, result, errorMessage) {
       ? [
           `SDK function: ${
             testCase.invocation === 'typed'
-              ? `${testCase.operationId[0].toLowerCase()}${testCase.operationId.slice(1)}Async (typed, via Future bridge)`
+              ? `typed wrapper for ${testCase.operationId}`
               : 'executeRawUnsafe (raw)'
           }`
         ]
@@ -542,13 +588,16 @@ async function run(
   includeErrors = false,
   skipBodylessContentLanguage = false,
   graphqlOperations = null,
-  graphqlSchema = null
+  graphqlSchema = null,
+  graphqlNumericDecimal = false
 ) {
   const restCases = specs.flatMap((spec) =>
     makeCases(spec, includeErrors, skipBodylessContentLanguage)
   );
   const graphqlCases = graphqlOperations
-    ? await makeGraphqlCases(graphqlOperations, graphqlSchema)
+    ? await makeGraphqlCases(graphqlOperations, graphqlSchema, {
+        numericDecimal: graphqlNumericDecimal
+      })
     : [];
   const cases = [...restCases, ...graphqlCases];
   if (!cases.length) throw new Error('No contract operations found');
@@ -665,6 +714,7 @@ function parseOptions(args) {
   let skipBodylessContentLanguage = false;
   let graphqlOperations = null;
   let graphqlSchema = null;
+  let graphqlNumericDecimal = false;
   let index = 0;
   while (index < args.length && args[index] !== '--') {
     if (args[index] === '--errors') {
@@ -672,6 +722,9 @@ function parseOptions(args) {
       index += 1;
     } else if (args[index] === '--skip-bodyless-content-language') {
       skipBodylessContentLanguage = true;
+      index += 1;
+    } else if (args[index] === '--graphql-numeric-decimal') {
+      graphqlNumericDecimal = true;
       index += 1;
     } else if (args[index] === '--spec' && args[index + 1]) {
       specs.push(args[index + 1]);
@@ -695,6 +748,7 @@ function parseOptions(args) {
     skipBodylessContentLanguage,
     graphqlOperations,
     graphqlSchema,
+    graphqlNumericDecimal,
     index
   };
 }
@@ -707,6 +761,7 @@ function parseArgs(args) {
     skipBodylessContentLanguage,
     graphqlOperations,
     graphqlSchema,
+    graphqlNumericDecimal,
     index
   } = parseOptions(args);
   if (
@@ -715,7 +770,7 @@ function parseArgs(args) {
     (!specs.length && specDirectory === null && graphqlOperations === null)
   ) {
     throw new Error(
-      'Usage: node runner.cjs [--errors] [--spec-directory <dir> | --spec <file>] [--graphql-operations <dir> --graphql-schema <file>] -- <adapter command>'
+      'Usage: node runner.cjs [--errors] [--spec-directory <dir> | --spec <file>] [--graphql-operations <dir> --graphql-schema <file> [--graphql-numeric-decimal]] -- <adapter command>'
     );
   }
   if (specDirectory !== null && specs.length)
@@ -728,7 +783,8 @@ function parseArgs(args) {
     includeErrors,
     skipBodylessContentLanguage,
     adapter: args.slice(index + 1),
-    ...(graphqlOperations ? { graphqlOperations, graphqlSchema } : {})
+    ...(graphqlOperations ? { graphqlOperations, graphqlSchema } : {}),
+    ...(graphqlNumericDecimal ? { graphqlNumericDecimal } : {})
   };
 }
 
@@ -740,7 +796,8 @@ if (require.main === module) {
       includeErrors,
       skipBodylessContentLanguage,
       graphqlOperations,
-      graphqlSchema
+      graphqlSchema,
+      graphqlNumericDecimal
     } = parseArgs(process.argv.slice(2));
     run(
       specs,
@@ -748,7 +805,8 @@ if (require.main === module) {
       includeErrors,
       skipBodylessContentLanguage,
       graphqlOperations,
-      graphqlSchema
+      graphqlSchema,
+      graphqlNumericDecimal
     )
       .then((code) => {
         process.exitCode = code;

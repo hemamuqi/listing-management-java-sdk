@@ -384,6 +384,84 @@ test('typed GraphQL permits extra typenames but requires explicitly selected typ
   );
 });
 
+test('GraphQL variable timestamps compare by instant without relaxing other strings', () => {
+  const testCase = {
+    id: 'graphql:UserBiddingActivity:typed',
+    invocation: 'typed',
+    method: 'POST',
+    path: '/graphql',
+    body: {
+      query: 'query UserBiddingActivity($input: String) { userBiddingActivity(input: $input) }',
+      variables: { input: { filter: { activeAfter: '2026-01-02T03:04:05+00:00' }, label: 'exact' } }
+    }
+  };
+  const request = {
+    method: 'POST',
+    path: '/graphql',
+    headers: { authorization: 'Bearer contract-token' },
+    body: {
+      query: testCase.body.query,
+      variables: { input: { filter: { activeAfter: '2026-01-02T03:04:05.000Z' }, label: 'exact' } }
+    }
+  };
+  verifyRequest(testCase, request);
+  assert.throws(
+    () =>
+      verifyRequest(testCase, {
+        ...request,
+        body: {
+          ...request.body,
+          variables: { input: { filter: { activeAfter: '2026-01-02T03:04:06Z' }, label: 'exact' } }
+        }
+      }),
+    /GraphQL variables.input.filter.activeAfter/
+  );
+  assert.throws(
+    () =>
+      verifyRequest(testCase, {
+        ...request,
+        body: {
+          ...request.body,
+          variables: { input: { filter: { activeAfter: 'not-a-date' }, label: 'exact' } }
+        }
+      }),
+    /GraphQL variables.input.filter.activeAfter/
+  );
+  assert.throws(
+    () =>
+      verifyRequest(
+        {
+          ...testCase,
+          body: {
+            ...testCase.body,
+            variables: { input: { filter: { activeAfter: '2026-01-02T03:04:05.0001Z' } } }
+          }
+        },
+        {
+          ...request,
+          body: {
+            ...request.body,
+            variables: { input: { filter: { activeAfter: '2026-01-02T03:04:05.0002Z' } } }
+          }
+        }
+      ),
+    /GraphQL variables.input.filter.activeAfter/
+  );
+  assert.throws(
+    () =>
+      verifyRequest(testCase, {
+        ...request,
+        body: {
+          ...request.body,
+          variables: {
+            input: { filter: { activeAfter: '2026-01-02T03:04:05.000Z' }, label: 'different' }
+          }
+        }
+      }),
+    /GraphQL variables.input.label/
+  );
+});
+
 test('multipart parser preserves non-UTF-8 file bytes without a filename', async () => {
   const content = Buffer.from([0, 255, 65]);
   const bytes = Buffer.concat([
@@ -582,6 +660,33 @@ test('GraphQL Decimal fixtures use string-encoded values', async () => {
     assert.deepEqual(typed.response.data.item, { value: '1', count: 1 });
     assert.deepEqual(raw.response.data.item, { value: '1', count: 1 });
     assert.equal(typed.mockResponse.data.item.value, '1');
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('GraphQL fixtures include optional variables and fields without recursive inputs', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'contract-optional-'));
+  try {
+    const schema = path.join(folder, 'schema.graphqls');
+    const operations = path.join(folder, 'operations');
+    fs.mkdirSync(operations);
+    fs.writeFileSync(
+      schema,
+      'input Options { required: ID! optional: String nested: NestedInput next: Options } ' +
+        'input NestedInput { flag: Boolean } type Query { item(options: Options, limit: Int): String! }'
+    );
+    fs.writeFileSync(
+      path.join(operations, 'item.graphql'),
+      'query GetItem($options: Options, $limit: Int) { item(options: $options, limit: $limit) }'
+    );
+    const cases = await makeGraphqlCases(operations, schema);
+    for (const fixture of cases) {
+      assert.deepEqual(fixture.body.variables, {
+        options: { required: 'contract-value', optional: 'contract-value', nested: { flag: true } },
+        limit: 1
+      });
+    }
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }

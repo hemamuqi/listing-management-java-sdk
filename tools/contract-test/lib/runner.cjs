@@ -231,21 +231,36 @@ function makeCases(specFile, includeErrors = false, skipBodylessContentLanguage 
   return cases;
 }
 
-function assertSubset(expected, actual, label) {
+const ISO_DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/u;
+
+function assertSubset(expected, actual, label, compareDateTimes = false) {
   if (Array.isArray(expected)) {
     if (!Array.isArray(actual) || expected.length !== actual.length) {
       throw new Error(`${label}: array mismatch: ${JSON.stringify(actual)}`);
     }
-    expected.forEach((value, index) => assertSubset(value, actual[index], `${label}[${index}]`));
+    expected.forEach((value, index) =>
+      assertSubset(value, actual[index], `${label}[${index}]`, compareDateTimes)
+    );
   } else if (expected !== null && typeof expected === 'object') {
     if (actual === null || typeof actual !== 'object' || Array.isArray(actual)) {
       throw new Error(`${label}: expected object, got ${JSON.stringify(actual)}`);
     }
     for (const [key, value] of Object.entries(expected)) {
       if (!Object.hasOwn(actual, key)) throw new Error(`${label}: missing ${key}`);
-      assertSubset(value, actual[key], `${label}.${key}`);
+      assertSubset(value, actual[key], `${label}.${key}`, compareDateTimes);
     }
-  } else if (!isDeepStrictEqual(expected, actual)) {
+  } else if (
+    !isDeepStrictEqual(expected, actual) &&
+    !(
+      compareDateTimes &&
+      typeof expected === 'string' &&
+      typeof actual === 'string' &&
+      ISO_DATE_TIME.test(expected) &&
+      ISO_DATE_TIME.test(actual) &&
+      Number.isFinite(Date.parse(expected)) &&
+      Date.parse(expected) === Date.parse(actual)
+    )
+  ) {
     throw new Error(
       `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`
     );
@@ -305,7 +320,7 @@ function verifyGraphqlRequest(testCase, request) {
   ) {
     throw new Error('GraphQL query mismatch');
   }
-  assertSubset(testCase.body.variables, request.body.variables || {}, 'GraphQL variables');
+  assertSubset(testCase.body.variables, request.body.variables || {}, 'GraphQL variables', true);
 }
 
 function verifyParameters(parameters, parsed, request) {

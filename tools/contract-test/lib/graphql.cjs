@@ -35,17 +35,30 @@ function operationFiles(directory) {
   return files.toSorted((left, right) => (left < right ? -1 : left > right ? 1 : 0));
 }
 
-function inputValue(type, depth = 0) {
-  if (depth > 8) throw new Error(`Recursive required GraphQL input: ${type}`);
-  if (isNonNullType(type)) return inputValue(type.ofType, depth);
-  if (isListType(type)) return [inputValue(type.ofType, depth + 1)];
+function inputValue(type, depth = 0, ancestors = new Set()) {
+  if (depth > 8) return undefined;
+  if (isNonNullType(type)) return inputValue(type.ofType, depth, ancestors);
+  if (isListType(type)) {
+    const item = inputValue(type.ofType, depth + 1, ancestors);
+    return item === undefined ? undefined : [item];
+  }
   if (isEnumType(type)) return type.getValues()[0].value;
-  if (isInputObjectType(type))
+  if (isInputObjectType(type)) {
+    if (ancestors.has(type)) return undefined;
+    const nestedAncestors = new Set(ancestors).add(type);
     return Object.fromEntries(
-      Object.values(type.getFields())
-        .filter((field) => isNonNullType(field.type) && field.defaultValue === undefined)
-        .map((field) => [field.name, inputValue(field.type, depth + 1)])
+      Object.values(type.getFields()).flatMap((field) => {
+        const value = inputValue(field.type, depth + 1, nestedAncestors);
+        if (value === undefined) {
+          if (isNonNullType(field.type)) {
+            throw new Error(`Recursive required GraphQL input: ${String(field.type)}`);
+          }
+          return [];
+        }
+        return [[field.name, value]];
+      })
     );
+  }
   if (type.name === 'Boolean') return true;
   if (type.name === 'Int' || type.name === 'Float') return 1;
   return scalarValue(type.name);
@@ -104,12 +117,10 @@ async function makeGraphqlCases(directory, schemaFile) {
         throw new Error(`Expected one root field for typed GraphQL operation: ${name}`);
       }
       const variables = Object.fromEntries(
-        (operation.variableDefinitions || [])
-          .filter((definition) => definition.type.kind === Kind.NON_NULL_TYPE)
-          .map((definition) => [
-            definition.variable.name.value,
-            inputValue(typeFromAST(schema, definition.type))
-          ])
+        (operation.variableDefinitions || []).map((definition) => [
+          definition.variable.name.value,
+          inputValue(typeFromAST(schema, definition.type))
+        ])
       );
       const query = print(separated[name]);
       const withTypenames = print(
